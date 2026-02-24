@@ -1,0 +1,22 @@
+# Audio/Media files
+downloads/
+*.mp3
+*.wav
+*.webm
+*.m4a
+*.flac
+*.ogg
+
+# IDE
+*.iml
+.idea/
+.vscode/
+
+# Python
+__pycache__/
+*.pyc
+.env
+
+# OS
+.DS_Store
+Thumbs.db
