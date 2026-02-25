@@ -14,14 +14,14 @@ from openai import OpenAI
 
 # 사용 가능한 음성 목록
 VOICES = ["alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer"]
-MODELS = ["tts-1", "tts-1-hd"]
+MODELS = ["gpt-4o-mini-tts", "tts-1", "tts-1-hd"]
 
 
 def text_to_speech(
     text: str,
     output_path: str,
     voice: str = "nova",
-    model: str = "tts-1-hd",
+    model: str = "gpt-4o-mini-tts",
     speed: float = 1.0,
 ):
     """텍스트를 음성 파일로 변환한다."""
@@ -152,7 +152,7 @@ if __name__ == "__main__":
     parser.add_argument("output", nargs="?", default="output.mp3", help="출력 파일 경로 (기본: output.mp3)")
     parser.add_argument("--file", "-f", help="텍스트 파일 경로")
     parser.add_argument("--voice", "-v", default="nova", choices=VOICES, help="음성 선택 (기본: nova)")
-    parser.add_argument("--model", "-m", default="tts-1-hd", choices=MODELS, help="모델 선택 (기본: tts-1-hd)")
+    parser.add_argument("--model", "-m", default="gpt-4o-mini-tts", choices=MODELS, help="모델 선택 (기본: gpt-4o-mini-tts)")
     parser.add_argument("--speed", "-s", type=float, default=1.0, help="속도 (0.25~4.0, 기본: 1.0)")
     parser.add_argument("--list-voices", action="store_true", help="사용 가능한 음성 목록")
 
