@@ -39,13 +39,14 @@ def transcribe_file(file_path: str, model: str = DEFAULT_MODEL, timestamps: bool
 
     with open(file_path, "rb") as audio_file:
         if timestamps:
+            # gpt-4o-transcribe 계열은 verbose_json 미지원 → json 사용
+            resp_format = "verbose_json" if model == "whisper-1" else "json"
             params = dict(
                 model=model,
                 file=audio_file,
                 language="ko",
-                response_format="verbose_json",
+                response_format=resp_format,
             )
-            # whisper-1만 timestamp_granularities 지원
             if model == "whisper-1":
                 params["timestamp_granularities"] = ["segment"]
 

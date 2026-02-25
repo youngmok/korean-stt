@@ -68,21 +68,26 @@ def transcribe_with_openai(file_path: str, output_path: str, model: str = DEFAUL
     client = OpenAI()
     file_size_mb = os.path.getsize(file_path) / (1024 * 1024)
 
-    # 25MB 초과 시 분할 처리
-    if file_size_mb > 25:
-        print(f"[분할 필요] 파일 크기 {file_size_mb:.1f}MB > 25MB 제한")
-        return transcribe_chunks(client, file_path, output_path, model)
+    # gpt-4o-transcribe 계열은 출력 토큰 제한 → 5분 단위 분할 필수
+    # whisper-1은 25MB 초과 시에만 분할
+    is_gpt4o = model.startswith("gpt-4o")
+    if is_gpt4o or file_size_mb > 25:
+        reason = "gpt-4o 모델 출력 토큰 제한" if is_gpt4o else f"파일 크기 {file_size_mb:.1f}MB > 25MB 제한"
+        print(f"[분할 필요] {reason}")
+        chunk_min = 5 if is_gpt4o else 10
+        return transcribe_chunks(client, file_path, output_path, model, chunk_min=chunk_min)
 
     print(f"[음성 인식 중] {model} ({file_size_mb:.1f}MB)")
     start = time.time()
 
+    # gpt-4o-transcribe 계열은 verbose_json 미지원 → json 사용
+    resp_format = "verbose_json" if model == "whisper-1" else "json"
     params = dict(
         model=model,
         file=open(file_path, "rb"),
         language="ko",
-        response_format="verbose_json",
+        response_format=resp_format,
     )
-    # whisper-1만 timestamp_granularities 지원
     if model == "whisper-1":
         params["timestamp_granularities"] = ["segment"]
 
@@ -134,43 +139,58 @@ def transcribe_with_openai(file_path: str, output_path: str, model: str = DEFAUL
     return response.text
 
 
-def transcribe_chunks(client: OpenAI, file_path: str, output_path: str, model: str):
+def transcribe_chunks(client: OpenAI, file_path: str, output_path: str, model: str, chunk_min: int = 10):
     """대용량 파일을 분할하여 처리한다."""
-    from pydub import AudioSegment
-
-    audio = AudioSegment.from_file(file_path)
-    chunk_ms = 10 * 60 * 1000  # 10분 단위
-    chunks = [audio[i:i + chunk_ms] for i in range(0, len(audio), chunk_ms)]
-
-    print(f"[분할] {len(chunks)}개 청크 (10분 단위)")
-
+    import subprocess
     import tempfile
+
+    # ffmpeg 바이너리 경로 찾기
+    ffmpeg_exe = _find_ffmpeg()
+    if not ffmpeg_exe:
+        raise RuntimeError("ffmpeg를 찾을 수 없습니다. pip install imageio-ffmpeg 또는 ffmpeg를 설치하세요.")
+
+    # ffprobe로 오디오 길이 확인
+    duration = _get_duration(ffmpeg_exe, file_path)
+    chunk_sec = chunk_min * 60
+    num_chunks = int(duration // chunk_sec) + (1 if duration % chunk_sec > 0 else 0)
+
+    print(f"[분할] {num_chunks}개 청크 ({chunk_min}분 단위, 총 {duration:.0f}초)")
+
     all_text = []
     all_segments = []
     offset = 0.0
 
-    for i, chunk in enumerate(chunks):
-        chunk_duration = len(chunk) / 1000
-        print(f"\n[청크 {i + 1}/{len(chunks)}] {chunk_duration:.0f}초")
+    for i in range(num_chunks):
+        start_sec = i * chunk_sec
+        chunk_duration = min(chunk_sec, duration - start_sec)
+        print(f"\n[청크 {i + 1}/{num_chunks}] {start_sec:.0f}초 ~ {start_sec + chunk_duration:.0f}초 ({chunk_duration:.0f}초)")
 
-        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
-            chunk.export(tmp.name, format="mp3")
-            tmp_path = tmp.name
+        # ffmpeg로 청크 추출
+        tmp_path = tempfile.mktemp(suffix=".mp3")
+        cmd = [
+            ffmpeg_exe, "-y", "-i", file_path,
+            "-ss", str(start_sec), "-t", str(chunk_sec),
+            "-vn", "-acodec", "libmp3lame", "-q:a", "2",
+            tmp_path,
+        ]
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
         try:
+            is_whisper = model == "whisper-1"
+            resp_format = "verbose_json" if is_whisper else "text"
             params = dict(
                 model=model,
                 file=open(tmp_path, "rb"),
                 language="ko",
-                response_format="verbose_json",
+                response_format=resp_format,
             )
-            if model == "whisper-1":
+            if is_whisper:
                 params["timestamp_granularities"] = ["segment"]
 
             response = client.audio.transcriptions.create(**params)
             params["file"].close()
 
-            if hasattr(response, "segments") and response.segments:
+            if is_whisper and hasattr(response, "segments") and response.segments:
                 for seg in response.segments:
                     all_segments.append({
                         "start": getattr(seg, "start", 0) + offset,
@@ -178,7 +198,10 @@ def transcribe_chunks(client: OpenAI, file_path: str, output_path: str, model: s
                         "text": getattr(seg, "text", "").strip(),
                     })
 
-            all_text.append(response.text)
+            # text 포맷은 문자열, json/verbose_json은 객체
+            text = response if isinstance(response, str) else response.text
+            print(f"  → {len(text)}자 인식")
+            all_text.append(text)
             offset += chunk_duration
         finally:
             os.unlink(tmp_path)
@@ -190,7 +213,7 @@ def transcribe_chunks(client: OpenAI, file_path: str, output_path: str, model: s
         f.write(f"모델: OpenAI {model} (분할 처리)\n")
         f.write(f"언어: ko\n")
         f.write(f"총 오디오 길이: {offset:.1f}초\n")
-        f.write(f"청크 수: {len(chunks)}\n")
+        f.write(f"청크 수: {num_chunks}\n")
         f.write("=" * 60 + "\n\n")
 
         if all_segments:
@@ -207,6 +230,37 @@ def transcribe_chunks(client: OpenAI, file_path: str, output_path: str, model: s
 
     print(f"\n[저장 완료] {output_path}")
     return combined_text
+
+
+def _find_ffmpeg() -> str | None:
+    """ffmpeg 바이너리 경로를 찾는다."""
+    import shutil
+    # 시스템 PATH에서 먼저 검색
+    path = shutil.which("ffmpeg")
+    if path:
+        return path
+    # imageio-ffmpeg 번들 사용
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except ImportError:
+        return None
+
+
+def _get_duration(ffmpeg_exe: str, file_path: str) -> float:
+    """ffmpeg로 오디오 파일 길이(초)를 구한다."""
+    import subprocess
+    result = subprocess.run(
+        [ffmpeg_exe, "-i", file_path, "-f", "null", "-"],
+        capture_output=True, text=True,
+    )
+    # stderr에서 Duration 파싱: "Duration: HH:MM:SS.xx"
+    import re
+    match = re.search(r"Duration:\s*(\d+):(\d+):(\d+)\.(\d+)", result.stderr)
+    if match:
+        h, m, s, cs = match.groups()
+        return int(h) * 3600 + int(m) * 60 + int(s) + int(cs) / 100
+    return 0.0
 
 
 def _fmt_time(seconds: float) -> str:
