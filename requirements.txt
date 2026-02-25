@@ -1,6 +1,16 @@
+# Local STT (faster-whisper)
 faster-whisper==1.1.0
 pyaudio==0.2.14
 soundfile==0.13.1
 numpy==1.26.4
 nvidia-cublas-cu12==12.9.1.4
 nvidia-cudnn-cu12==9.19.0.56
+
+# OpenAI API (STT + TTS)
+openai>=1.0.0
+
+# YouTube audio download
+yt-dlp>=2024.0.0
+
+# Large file splitting (optional)
+pydub>=0.25.1
